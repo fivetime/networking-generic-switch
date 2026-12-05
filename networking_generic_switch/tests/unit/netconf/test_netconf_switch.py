@@ -22,12 +22,13 @@ from ncclient.transport.errors import SSHError
 from oslo_config import fixture as config_fixture
 from tooz import coordination
 
+from networking_generic_switch.devices.netconf_devices import (
+    constants as ncconst)
 from networking_generic_switch.devices.netconf_devices import netconf_switch
 from networking_generic_switch.devices import utils as device_utils
 from networking_generic_switch import exceptions as exc
 from networking_generic_switch import locking as ngs_lock
-from networking_generic_switch.netconf_models import constants as ncconst
-from networking_generic_switch.netconf_models.openconfig.interfaces \
+from networking_generic_switch.yang_models.openconfig.interfaces \
     import interfaces
 
 
@@ -75,7 +76,7 @@ class TestNetconfSwitchInit(unittest.TestCase):
         self.assertEqual(args['username'], 'admin')
         self.assertFalse(args['hostkey_verify'])
         self.assertEqual(args['device_params'], {'name': 'default'})
-        self.assertTrue(args['keepalive'])
+        self.assertTrue(args['use_libssh'])
         self.assertEqual(args['key_filename'], '/test/test_key')
         self.assertEqual(args['password'], 'secret')
 
@@ -109,7 +110,7 @@ class TestNetconfSwitchInit(unittest.TestCase):
         self.assertEqual(args['port'], 830)
         self.assertTrue(args['hostkey_verify'])
         self.assertTrue(args['allow_agent'])
-        self.assertTrue(args['look_for_keys'])
+        self.assertTrue(args['use_libssh'])
         self.assertNotIn('key_filename', args)
         self.assertNotIn('password', args)
 

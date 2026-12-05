@@ -14,6 +14,7 @@
 
 from dataclasses import dataclass
 import ipaddress
+import re
 from typing import Optional
 
 from oslo_config import cfg
@@ -82,6 +83,52 @@ def sanitise_config(config):
 def get_hostname():
     """Helper to allow isolation of CONF.host and plugin loading."""
     return CONF.host
+
+
+def port_id_resub(port_id, port_id_re_sub):
+    """Apply a regex substitution to a port ID.
+
+    :param port_id: Original port identifier from local link info.
+    :param port_id_re_sub: Dict with ``pattern`` and ``repl`` keys,
+        or an empty dict to skip substitution.
+    :returns: Possibly modified port identifier.
+    """
+    if port_id_re_sub:
+        pattern = port_id_re_sub.get('pattern')
+        repl = port_id_re_sub.get('repl')
+        if pattern and repl is not None:
+            port_id = re.sub(pattern, repl, port_id)
+    return port_id
+
+
+def expand_vlan_list(spec):
+    """Expand a VLAN list specification into VLAN IDs.
+
+    Expands a comma-separated list of VLAN IDs and hyphenated ranges,
+    as commonly printed by switch CLI ``show`` commands, into a list
+    of individual VLAN IDs. For example ``"1,2,100-102"`` expands to
+    ``[1, 2, 100, 101, 102]``.
+
+    :param spec: A VLAN list specification string.
+    :returns: A list of integers, empty when nothing could be parsed.
+    """
+    vlans = []
+    for part in spec.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        if '-' in part:
+            try:
+                low, high = part.split('-', 1)
+                vlans.extend(range(int(low), int(high) + 1))
+            except ValueError:
+                continue
+        else:
+            try:
+                vlans.append(int(part))
+            except ValueError:
+                continue
+    return vlans
 
 
 def parse_vxlan_multicast_config(device_cfg):

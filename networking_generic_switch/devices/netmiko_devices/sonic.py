@@ -220,6 +220,21 @@ class Sonic(netmiko_devices.NetmikoSwitch):
         re.compile(r'Invalid Vlan Id , Valid Range : 1 to 4094'),
         re.compile(r'Interface name is invalid!!'),
         re.compile(r'No such command'),
+        # NOTE: an access port can only be an untagged member of a single
+        # VLAN at a time, so "config vlan member add -u" fails with this
+        # message if the port is already untagged in another VLAN that was
+        # not removed first. Without this pattern the failure is swallowed
+        # and the caller believes the port was moved.
+        re.compile(r'is already untagged member'),
+        # NOTE: deliberately NOT matching "is not a member of Vlan[0-9]+"
+        # here. plug_port_to_network()/delete_port() in the base netmiko
+        # driver always issue a "config vlan member del <default_vlan>"
+        # cleanup command before plugging/parking a port, and that del is
+        # expected to fail harmlessly with this message whenever the port
+        # was never a member of ngs_port_default_vlan (e.g. a port that is
+        # plugged directly into its target network without ever touching
+        # the idle/default VLAN). Treating that as fatal would break that
+        # common, non-error case. See bug #2170840.
     )
 
     SUPPORT_SG_PORT_RANGE = True
@@ -700,7 +715,8 @@ class Sonic(netmiko_devices.NetmikoSwitch):
             return self._parse_vlan_vni(output, segmentation_id, vni)
 
     @netmiko_devices.check_output('add trunk subports')
-    def add_subports_on_trunk(self, binding_profile, port_id, subports):
+    def add_subports_on_trunk(self, binding_profile, port_id, subports,
+                              trunk_details=None):
         """Allow subports on trunk, creating VLANs first if needed.
 
         SONiC requires VLANs to exist before members can be added. This
@@ -712,6 +728,7 @@ class Sonic(netmiko_devices.NetmikoSwitch):
         :param binding_profile: Binding profile of parent port
         :param port_id: The name of the switch port from Local Link Information
         :param subports: List with subports objects.
+        :param trunk_details: Unused by Netmiko drivers.
         """
         cmds = []
 

@@ -11,7 +11,6 @@
 #    under the License.
 
 import json
-import re
 
 from oslo_log import log as logging
 
@@ -19,6 +18,7 @@ from networking_generic_switch.devices.netconf_devices.netconf_switch import (
     NetconfSwitch)
 from networking_generic_switch.devices.openconfig_mixin import (
     OpenConfigModelMixin)
+from networking_generic_switch.devices import utils as device_utils
 
 LOG = logging.getLogger(__name__)
 
@@ -70,12 +70,7 @@ class NetconfOpenConfigSwitch(OpenConfigModelMixin, NetconfSwitch):
         :param port_id: Original port identifier from local link info.
         :returns: Possibly modified port identifier.
         """
-        if self._port_id_re_sub:
-            pattern = self._port_id_re_sub.get('pattern')
-            repl = self._port_id_re_sub.get('repl')
-            if pattern and repl is not None:
-                port_id = re.sub(pattern, repl, port_id)
-        return port_id
+        return device_utils.port_id_resub(port_id, self._port_id_re_sub)
 
     @property
     def support_trunk_on_ports(self):

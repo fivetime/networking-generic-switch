@@ -20,6 +20,7 @@ from neutron.db import provisioning_blocks
 from neutron.plugins.ml2 import driver_context
 from neutron_lib.callbacks import resources
 from neutron_lib import constants as const
+from neutron_lib import exceptions as n_exc
 from neutron_lib.plugins import directory
 
 from networking_generic_switch import devices
@@ -27,6 +28,12 @@ from networking_generic_switch.devices import utils as device_utils
 from networking_generic_switch import exceptions
 from networking_generic_switch import generic_switch_mech as gsm
 from networking_generic_switch import utils as ngs_utils
+
+# TODO(TheJulia): port_id values in local_link_information test data
+# use integers (2222, 3333, etc.) instead of strings. Real Neutron
+# data always provides these as strings. The validate_port_id()
+# function casts to str, so tests still pass, but the test data
+# should be updated to use string port_id values.
 
 
 @mock.patch('networking_generic_switch.config.get_devices',
@@ -48,6 +55,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock._manage_mtu.return_value = False
         self.switch_mock._get_port_default_mtu.return_value = None
         self.switch_mock._get_trunk_port_mtu.return_value = None
+        self.switch_mock.get_max_vlans_per_port.return_value = None
+        self.switch_mock.get_port_vlans.return_value = None
         self.ctxt = mock.MagicMock()
         self.db = mock.MagicMock()
         patcher = mock.patch(
@@ -154,6 +163,100 @@ class TestGenericSwitchDriver(unittest.TestCase):
             22, 22, physnet_vlans=None)
         self.assertEqual(1, m_log.error.call_count)
         self.assertIn('Failed to create network', m_log.error.call_args[0][0])
+
+    def test_create_network_postcommit_trunk_vlan_limit_exceeded(
+            self, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        self.switch_mock.get_trunk_ports.return_value = ['port1']
+        self.switch_mock.get_port_vlans.return_value = list(range(101, 133))
+        mock_context = mock.create_autospec(driver_context.NetworkContext)
+        mock_context.current = {'id': 22,
+                                'provider:network_type': 'vlan',
+                                'provider:segmentation_id': 22,
+                                'provider:physical_network': 'physnet1'}
+
+        # 32 VLANs are already on the trunk port; the new VLAN would
+        # be the 33rd and exceed the limit of 32.
+        self.assertRaises(exceptions.GenericSwitchVlanLimitExceeded,
+                          driver.create_network_postcommit, mock_context)
+        self.switch_mock.add_network.assert_not_called()
+
+    def test_create_network_postcommit_trunk_vlan_limit_not_exceeded(
+            self, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        self.switch_mock.get_trunk_ports.return_value = ['port1']
+        self.switch_mock.get_port_vlans.return_value = list(range(101, 132))
+        mock_context = mock.create_autospec(driver_context.NetworkContext)
+        mock_context.current = {'id': 22,
+                                'provider:network_type': 'vlan',
+                                'provider:segmentation_id': 22,
+                                'provider:physical_network': 'physnet1'}
+
+        # 31 VLANs are already on the trunk port; the new VLAN would
+        # be the 32nd and stay within the limit of 32.
+        driver.create_network_postcommit(mock_context)
+        self.switch_mock.add_network.assert_called_once_with(
+            22, 22, physnet_vlans=None)
+
+    def test_create_network_postcommit_trunk_vlan_limit_existing_vlan(
+            self, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        self.switch_mock.get_trunk_ports.return_value = ['port1']
+        # The network VLAN is already on the port (e.g. a retried
+        # creation), so the request must not count toward the limit.
+        self.switch_mock.get_port_vlans.return_value = (
+            list(range(101, 134)) + [22])
+        mock_context = mock.create_autospec(driver_context.NetworkContext)
+        mock_context.current = {'id': 22,
+                                'provider:network_type': 'vlan',
+                                'provider:segmentation_id': 22,
+                                'provider:physical_network': 'physnet1'}
+
+        driver.create_network_postcommit(mock_context)
+        self.switch_mock.add_network.assert_called_once_with(
+            22, 22, physnet_vlans=None)
+
+    def test_create_network_postcommit_trunk_vlan_limit_query_unsupported(
+            self, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        self.switch_mock.get_trunk_ports.return_value = ['port1']
+        self.switch_mock.get_port_vlans.return_value = None
+        mock_context = mock.create_autospec(driver_context.NetworkContext)
+        mock_context.current = {'id': 22,
+                                'provider:network_type': 'vlan',
+                                'provider:segmentation_id': 22,
+                                'provider:physical_network': 'physnet1'}
+
+        # The driver cannot be queried: the check is skipped and the
+        # network is created as before.
+        driver.create_network_postcommit(mock_context)
+        self.switch_mock.add_network.assert_called_once_with(
+            22, 22, physnet_vlans=None)
+
+    def test_create_network_postcommit_trunk_vlan_limit_no_trunk_ports(
+            self, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        self.switch_mock.get_trunk_ports.return_value = []
+        mock_context = mock.create_autospec(driver_context.NetworkContext)
+        mock_context.current = {'id': 22,
+                                'provider:network_type': 'vlan',
+                                'provider:segmentation_id': 22,
+                                'provider:physical_network': 'physnet1'}
+
+        driver.create_network_postcommit(mock_context)
+        self.switch_mock.get_port_vlans.assert_not_called()
+        self.switch_mock.add_network.assert_called_once_with(
+            22, 22, physnet_vlans=None)
 
     def test_delete_network_postcommit(self, m_list):
         driver = gsm.GenericSwitchDriver()
@@ -350,10 +453,12 @@ class TestGenericSwitchDriver(unittest.TestCase):
         switch_a.trunk_vlans_converge = True
         switch_a.get_trunk_ports.return_value = ['port1']
         switch_a.get_physical_networks.return_value = ['physnet1']
+        switch_a.get_max_vlans_per_port.return_value = None
         switch_b = mock.Mock()
         switch_b.trunk_vlans_converge = True
         switch_b.get_trunk_ports.return_value = ['port2']
         switch_b.get_physical_networks.return_value = ['physnet1']
+        switch_b.get_max_vlans_per_port.return_value = None
         driver = gsm.GenericSwitchDriver()
         driver.initialize()
         driver.switches = {'foo': switch_a, 'bar': switch_b}
@@ -486,8 +591,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         driver.delete_port_postcommit(mock_context)
         self.switch_mock.delete_port.assert_has_calls(
-            [mock.call(2222, 123),
-             mock.call(3333, 123)])
+            [mock.call('2222', 123),
+             mock.call('3333', 123)])
 
     def test_delete_portgroup_postcommit_802_3ad(self, m_list):
         driver = gsm.GenericSwitchDriver()
@@ -519,8 +624,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         driver.delete_port_postcommit(mock_context)
         self.switch_mock.unplug_bond_from_network.assert_has_calls(
-            [mock.call(2222, 123),
-             mock.call(3333, 123)])
+            [mock.call('2222', 123),
+             mock.call('3333', 123)])
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -935,11 +1040,51 @@ class TestGenericSwitchDriver(unittest.TestCase):
                                              'network_id': 'aaaa-bbbb-ccc'}
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 42)
+            '2222', 42)
         m_pc.assert_called_once_with(mock_context._plugin_context,
                                      mock_context.current['id'],
                                      resources.PORT,
                                      'GENERICSWITCH')
+
+    def _test_update_port_postcommit_already_bound(self, m_pc, status):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        mock_context = mock.create_autospec(driver_context.PortContext)
+        mock_context._plugin_context = mock.MagicMock()
+        port = {'binding:profile':
+                {'local_link_information':
+                    [
+                        {
+                            'switch_info': 'foo',
+                            'port_id': 2222
+                        }
+                    ]
+                 },
+                'binding:vnic_type': 'baremetal',
+                'id': '123',
+                'binding:vif_type': 'other'}
+        mock_context.current = dict(port, status=status)
+        mock_context.original = dict(port, status='ACTIVE')
+        mock_context.bottom_bound_segment = {'segmentation_id': 42,
+                                             'physical_network': 'physnet1',
+                                             'network_id': 'aaaa-bbbb-ccc'}
+        driver.update_port_postcommit(mock_context)
+        self.switch_mock.plug_port_to_network.assert_not_called()
+        self.switch_mock.delete_port.assert_not_called()
+        m_pc.assert_not_called()
+
+    @mock.patch.object(provisioning_blocks, 'provisioning_complete',
+                       autospec=True)
+    def test_update_port_postcommit_already_bound_status_down(self, m_pc,
+                                                              m_list):
+        # E.g. ovn-controller restarted and reported the port down.
+        self._test_update_port_postcommit_already_bound(m_pc, 'DOWN')
+
+    @mock.patch.object(provisioning_blocks, 'provisioning_complete',
+                       autospec=True)
+    def test_update_port_postcommit_already_bound_status_active(self, m_pc,
+                                                                m_list):
+        self._test_update_port_postcommit_already_bound(m_pc, 'ACTIVE')
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -976,8 +1121,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
                                              'network_id': 'aaaa-bbbb-ccc'}
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_has_calls(
-            [mock.call(2222, 42),
-             mock.call(3333, 42)]
+            [mock.call('2222', 42),
+             mock.call('3333', 42)]
         )
         self.switch_mock.plug_bond_to_network.assert_not_called()
         m_pc.assert_has_calls([mock.call(mock_context._plugin_context,
@@ -1024,8 +1169,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
                                              'network_id': 'aaaa-bbbb-ccc'}
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_bond_to_network.assert_has_calls(
-            [mock.call(2222, 42),
-             mock.call(3333, 42)]
+            [mock.call('2222', 42),
+             mock.call('3333', 42)]
         )
         self.switch_mock.plug_port_to_network.assert_not_called()
         m_pc.assert_has_calls([mock.call(mock_context._plugin_context,
@@ -1062,7 +1207,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 1)
+            '2222', 1)
         m_pc.assert_called_once_with(mock_context._plugin_context,
                                      mock_context.current['id'],
                                      resources.PORT,
@@ -1226,7 +1371,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         }
 
         driver.update_port_postcommit(mock_context)
-        self.switch_mock.delete_port.assert_called_once_with(2222, 123)
+        self.switch_mock.delete_port.assert_called_once_with('2222', 123)
         m_pc.assert_not_called()
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
@@ -1352,7 +1497,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock._get_trunk_port_mtu.return_value = None
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 42, mtu=9000)
+            '2222', 42, mtu=9000)
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -1424,7 +1569,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock._get_trunk_port_mtu.return_value = None
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 42, mtu=1500)
+            '2222', 42, mtu=1500)
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -1459,7 +1604,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock._get_trunk_port_mtu.return_value = None
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 42, mtu=1500)
+            '2222', 42, mtu=1500)
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -1492,7 +1637,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock._manage_mtu.return_value = False
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 42)
+            '2222', 42)
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -1550,7 +1695,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         driver.update_port_postcommit(mock_context)
         # Verify the network's MTU is used (not the fallback default)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 42, mtu=1500)
+            '2222', 42, mtu=1500)
         # Verify _get_port_default_mtu was not called since network has MTU
         self.switch_mock._get_port_default_mtu.assert_not_called()
 
@@ -1589,8 +1734,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         driver.update_port_postcommit(mock_context)
         self.switch_mock.delete_port.assert_has_calls(
-            [mock.call(2222, 123),
-             mock.call(3333, 123)])
+            [mock.call('2222', 123),
+             mock.call('3333', 123)])
         m_pc.assert_not_called()
 
     @mock.patch.object(provisioning_blocks, 'add_provisioning_component',
@@ -1626,6 +1771,129 @@ class TestGenericSwitchDriver(unittest.TestCase):
                                       resources.PORT,
                                       'GENERICSWITCH')
         self.switch_mock.plug_port_to_network.assert_not_called()
+
+    @mock.patch.object(provisioning_blocks, 'add_provisioning_component',
+                       autospec=True)
+    def test_bind_port_vlan_limit_exceeded(self, m_apc, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        mock_context = mock.create_autospec(driver_context.PortContext)
+        mock_context._plugin_context = mock.MagicMock()
+        mock_context.current = {'binding:profile':
+                                {'local_link_information':
+                                    [
+                                        {
+                                            'switch_info': 'foo',
+                                            'port_id': 2222
+                                        }
+                                    ]
+                                 },
+                                'binding:vnic_type': 'baremetal',
+                                'trunk_details': {
+                                    'sub_ports': [
+                                        {'segmentation_id': seg_id}
+                                        for seg_id in range(101, 141)
+                                    ]
+                                },
+                                'id': '123'}
+        mock_context.segments_to_bind = [
+            {
+                'segmentation_id': 42,
+                'id': 123,
+                'physical_network': 'physnet1'
+            }
+        ]
+
+        # 40 subport VLANs plus the native VLAN exceed the limit of 32.
+        self.assertRaises(n_exc.PortBindingError,
+                          driver.bind_port, mock_context)
+        mock_context.set_binding.assert_not_called()
+        m_apc.assert_not_called()
+        self.switch_mock.plug_port_to_network.assert_not_called()
+
+    @mock.patch.object(provisioning_blocks, 'add_provisioning_component',
+                       autospec=True)
+    def test_bind_port_vlan_limit_not_exceeded(self, m_apc, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        self.switch_mock.get_max_vlans_per_port.return_value = 32
+        mock_context = mock.create_autospec(driver_context.PortContext)
+        mock_context._plugin_context = mock.MagicMock()
+        mock_context.current = {'binding:profile':
+                                {'local_link_information':
+                                    [
+                                        {
+                                            'switch_info': 'foo',
+                                            'port_id': 2222
+                                        }
+                                    ]
+                                 },
+                                'binding:vnic_type': 'baremetal',
+                                'trunk_details': {
+                                    'sub_ports': [
+                                        {'segmentation_id': seg_id}
+                                        for seg_id in range(101, 131)
+                                    ]
+                                },
+                                'id': '123'}
+        mock_context.segments_to_bind = [
+            {
+                'segmentation_id': 42,
+                'id': 123,
+                'physical_network': 'physnet1'
+            }
+        ]
+
+        # 30 subport VLANs plus the native VLAN stay within 32.
+        driver.bind_port(mock_context)
+        mock_context.set_binding.assert_called_with(123, 'other', {})
+        m_apc.assert_called_once_with(mock_context._plugin_context,
+                                      mock_context.current['id'],
+                                      resources.PORT,
+                                      'GENERICSWITCH')
+
+    @mock.patch.object(provisioning_blocks, 'add_provisioning_component',
+                       autospec=True)
+    def test_bind_port_vlan_limit_not_enforced(self, m_apc, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        # No limit resolved: the binding must proceed regardless of the
+        # number of VLANs requested.
+        self.switch_mock.get_max_vlans_per_port.return_value = None
+        mock_context = mock.create_autospec(driver_context.PortContext)
+        mock_context._plugin_context = mock.MagicMock()
+        mock_context.current = {'binding:profile':
+                                {'local_link_information':
+                                    [
+                                        {
+                                            'switch_info': 'foo',
+                                            'port_id': 2222
+                                        }
+                                    ]
+                                 },
+                                'binding:vnic_type': 'baremetal',
+                                'trunk_details': {
+                                    'sub_ports': [
+                                        {'segmentation_id': seg_id}
+                                        for seg_id in range(101, 201)
+                                    ]
+                                },
+                                'id': '123'}
+        mock_context.segments_to_bind = [
+            {
+                'segmentation_id': 42,
+                'id': 123,
+                'physical_network': 'physnet1'
+            }
+        ]
+
+        driver.bind_port(mock_context)
+        mock_context.set_binding.assert_called_with(123, 'other', {})
+        m_apc.assert_called_once_with(mock_context._plugin_context,
+                                      mock_context.current['id'],
+                                      resources.PORT,
+                                      'GENERICSWITCH')
 
     @mock.patch.object(provisioning_blocks, 'add_provisioning_component',
                        autospec=True)
@@ -1977,11 +2245,13 @@ class TestGenericSwitchDriver(unittest.TestCase):
             'binding:vnic_type': 'baremetal',
             'id': '123'
         }
-        subports = [{"segmentation_id": "tag1", "port_id": "s1"},
-                    {"segmentation_id": "tag2", "port_id": "s2"}]
+        subports = [{"segmentation_id": 101, "port_id": "s1"},
+                    {"segmentation_id": 102, "port_id": "s2"}]
 
         mock_plugin.return_value = mock.MagicMock()
         mock_plugin.return_value.get_port.return_value = {"status": "DOWN"}
+        (mock_get_switch.return_value.get_max_vlans_per_port
+         .return_value) = None
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)
         mock_get_switch.return_value.add_subports_on_trunk.assart_not_called()
@@ -1996,8 +2266,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
             'binding:vnic_type': 'baremetal',
             'id': '123'
         }
-        subports = [{"segmentation_id": "tag1"},
-                    {"segmentation_id": "tag2"}]
+        subports = [{"segmentation_id": 101},
+                    {"segmentation_id": 102}]
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)
         mock_get_switch.return_value.add_subports_on_trunk.assart_not_called()
@@ -2023,17 +2293,19 @@ class TestGenericSwitchDriver(unittest.TestCase):
             'binding:vnic_type': 'baremetal',
             'id': '123'
         }
-        subports = [{"segmentation_id": "tag1", "port_id": "s1"},
-                    {"segmentation_id": "tag2", "port_id": "s2"}]
+        subports = [{"segmentation_id": 101, "port_id": "s1"},
+                    {"segmentation_id": 102, "port_id": "s2"}]
 
         mock_plugin.return_value = mock.MagicMock()
         mock_plugin.return_value.get_port.return_value = {"status": "DOWN"}
+        (mock_get_switch.return_value.get_max_vlans_per_port
+         .return_value) = None
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)
 
         # Verify switch configuration was called
         mock_get_switch.return_value.add_subports_on_trunk.assert_has_calls(
-            [mock.call(parent_port['binding:profile'], 2222, subports,
+            [mock.call(parent_port['binding:profile'], '2222', subports,
                        trunk_details=None)])
 
         # Verify status was updated for each subport
@@ -2062,8 +2334,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
             'binding:vnic_type': 'baremetal',
             'id': '123'
         }
-        subports = [{"segmentation_id": "tag1", "port_id": "s1"},
-                    {"segmentation_id": "tag2", "port_id": "s2"}]
+        subports = [{"segmentation_id": 101, "port_id": "s1"},
+                    {"segmentation_id": 102, "port_id": "s2"}]
 
         driver.subports_deleted(self.ctxt, parent_port, subports=subports)
         mock_get_switch.return_value.del_subports_on_trunk.assart_not_called()
@@ -2078,8 +2350,8 @@ class TestGenericSwitchDriver(unittest.TestCase):
             'binding:vnic_type': 'baremetal',
             'id': '123'
         }
-        subports = [{"segmentation_id": "tag1"},
-                    {"segmentation_id": "tag2"}]
+        subports = [{"segmentation_id": 101},
+                    {"segmentation_id": 102}]
 
         driver.subports_deleted(self.ctxt, parent_port, subports=subports)
         mock_get_switch.return_value.del_subports_on_trunk.assart_not_called()
@@ -2101,12 +2373,12 @@ class TestGenericSwitchDriver(unittest.TestCase):
             'binding:vnic_type': 'baremetal',
             'id': '123'
         }
-        subports = [{"segmentation_id": "tag1", "port_id": "s1"},
-                    {"segmentation_id": "tag2", "port_id": "s2"}]
+        subports = [{"segmentation_id": 101, "port_id": "s1"},
+                    {"segmentation_id": 102, "port_id": "s2"}]
 
         driver.subports_deleted(self.ctxt, parent_port, subports=subports)
         mock_get_switch.return_value.del_subports_on_trunk.assert_has_calls(
-            [mock.call(parent_port['binding:profile'], 2222, subports,
+            [mock.call(parent_port['binding:profile'], '2222', subports,
                        trunk_details=None)])
 
     @mock.patch.object(directory, "get_plugin", autospec=True)
@@ -2140,12 +2412,93 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         mock_plugin.return_value = mock.MagicMock()
         mock_plugin.return_value.get_port.return_value = {"status": "DOWN"}
+        (mock_get_switch.return_value.get_max_vlans_per_port
+         .return_value) = None
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)
 
         mock_get_switch.return_value.add_subports_on_trunk.assert_has_calls(
-            [mock.call(parent_port['binding:profile'], 2222, subports,
+            [mock.call(parent_port['binding:profile'], '2222', subports,
                        trunk_details=trunk_details)])
+
+    @mock.patch.object(directory, "get_plugin", autospec=True)
+    @mock.patch.object(device_utils, "get_switch_device", autospec=True)
+    def test_subports_added_vlan_limit_exceeded(self, mock_get_switch,
+                                                mock_plugin, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+
+        trunk_details = {
+            'sub_ports': [
+                {'segmentation_id': seg_id, 'port_id': 's%d' % seg_id}
+                for seg_id in range(101, 141)
+            ],
+        }
+        parent_port = {
+            'binding:profile': {
+                'local_link_information': [
+                    {
+                        'switch_info': 'bar',
+                        'port_id': 2222
+                    }
+                ]},
+            'binding:vnic_type': 'baremetal',
+            'id': '123',
+            'trunk_details': trunk_details,
+        }
+        subports = [{"segmentation_id": 140, "port_id": "s140"}]
+
+        mock_switch = mock.MagicMock()
+        mock_switch.get_max_vlans_per_port.return_value = 32
+        mock_get_switch.return_value = mock_switch
+
+        # The resulting trunk (40 subports plus the native VLAN) exceeds
+        # the limit of 32, so nothing must be applied to the switch.
+        self.assertRaises(exceptions.GenericSwitchVlanLimitExceeded,
+                          driver.subports_added, self.ctxt, parent_port,
+                          subports=subports)
+        mock_switch.add_subports_on_trunk.assert_not_called()
+
+    @mock.patch.object(directory, "get_plugin", autospec=True)
+    @mock.patch.object(device_utils, "get_switch_device", autospec=True)
+    def test_subports_added_vlan_limit_not_exceeded(self, mock_get_switch,
+                                                    mock_plugin, m_list):
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+
+        trunk_details = {
+            'sub_ports': [
+                {'segmentation_id': seg_id, 'port_id': 's%d' % seg_id}
+                for seg_id in range(101, 131)
+            ],
+        }
+        parent_port = {
+            'binding:profile': {
+                'local_link_information': [
+                    {
+                        'switch_info': 'bar',
+                        'port_id': 2222
+                    }
+                ]},
+            'binding:vnic_type': 'baremetal',
+            'id': '123',
+            'trunk_details': trunk_details,
+        }
+        subports = [{"segmentation_id": 130, "port_id": "s130"}]
+
+        mock_plugin.return_value = mock.MagicMock()
+        mock_plugin.return_value.get_port.return_value = {"status": "DOWN"}
+        mock_switch = mock.MagicMock()
+        mock_switch.get_max_vlans_per_port.return_value = 32
+        mock_get_switch.return_value = mock_switch
+
+        # The resulting trunk (30 subports plus the native VLAN) stays
+        # within the limit of 32.
+        driver.subports_added(self.ctxt, parent_port, subports=subports)
+        # port_id is normalized to a string by validate_port_id.
+        mock_switch.add_subports_on_trunk.assert_called_once_with(
+            parent_port['binding:profile'], '2222', subports,
+            trunk_details=trunk_details)
 
     @mock.patch.object(directory, "get_plugin", autospec=True)
     @mock.patch.object(device_utils, "get_switch_device", autospec=True)
@@ -2177,7 +2530,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         driver.subports_deleted(self.ctxt, parent_port, subports=subports)
         mock_get_switch.return_value.del_subports_on_trunk.assert_has_calls(
-            [mock.call(parent_port['binding:profile'], 2222, subports,
+            [mock.call(parent_port['binding:profile'], '2222', subports,
                        trunk_details=trunk_details)])
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
@@ -2221,7 +2574,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         driver.update_port_postcommit(mock_context)
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 123, trunk_details=trunk_details)
+            '2222', 123, trunk_details=trunk_details)
         m_pc.assert_called_once()
 
     def test_empty_methods(self, m_list):
@@ -2299,7 +2652,59 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock.plug_switch_to_network.assert_called_once_with(
             5000, 100, physnet='physnet1')
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 100)
+            '2222', 100)
+
+    @mock.patch.object(provisioning_blocks, 'provisioning_complete',
+                       autospec=True)
+    def test_update_port_postcommit_l2vni_plug_geneve(self, m_pc, m_list):
+        """Test L2VNI configuration on port plug with VXLAN+VLAN segments."""
+        driver = gsm.GenericSwitchDriver()
+        driver.initialize()
+        # Mock switch supports L2VNI
+        self.switch_mock.PLUG_SWITCH_TO_NETWORK = ['mock', 'commands']
+        self.switch_mock.vlan_has_vni.return_value = False
+
+        mock_context = mock.create_autospec(driver_context.PortContext)
+        mock_context._plugin_context = mock.MagicMock()
+        mock_context.current = {
+            'binding:profile': {
+                'local_link_information': [
+                    {'switch_info': 'foo', 'port_id': '2222'}
+                ]
+            },
+            'binding:vnic_type': 'baremetal',
+            'id': '123',
+            'binding:vif_type': 'other',
+            'status': 'DOWN'
+        }
+        mock_context.original = {
+            'binding:profile': {},
+            'binding:vnic_type': 'baremetal',
+            'id': '123',
+            'binding:vif_type': 'unbound'
+        }
+        # Bottom segment is VLAN
+        mock_context.bottom_bound_segment = {
+            'segmentation_id': 100,
+            'network_type': 'vlan',
+            'physical_network': 'physnet1',
+            'network_id': 'aaaa-bbbb-ccc'
+        }
+        # Top segment is VXLAN
+        mock_context.top_bound_segment = {
+            'segmentation_id': 5000,
+            'network_type': 'geneve',
+            'network_id': 'aaaa-bbbb-ccc'
+        }
+
+        driver.update_port_postcommit(mock_context)
+
+        # Verify VNI was checked and configured with physnet
+        self.switch_mock.vlan_has_vni.assert_called_once_with(100, 5000)
+        self.switch_mock.plug_switch_to_network.assert_called_once_with(
+            5000, 100, physnet='physnet1')
+        self.switch_mock.plug_port_to_network.assert_called_once_with(
+            '2222', 100)
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -2348,7 +2753,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         self.switch_mock.plug_switch_to_network.assert_not_called()
         # But port was still plugged
         self.switch_mock.plug_port_to_network.assert_called_once_with(
-            2222, 100)
+            '2222', 100)
 
     @mock.patch.object(provisioning_blocks, 'provisioning_complete',
                        autospec=True)
@@ -2442,7 +2847,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         driver.delete_port_postcommit(mock_context)
 
         # Verify port was unplugged
-        self.switch_mock.delete_port.assert_called_once_with(2222, 100)
+        self.switch_mock.delete_port.assert_called_once_with('2222', 100)
         # Verify segment was queried
         mock_segments_db.get_network_segments.assert_called_once_with(
             mock_context.plugin_context, 'aaaa-bbbb-ccc', filter_dynamic=None)
@@ -2494,7 +2899,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         driver.delete_port_postcommit(mock_context)
 
         # Verify port was unplugged
-        self.switch_mock.delete_port.assert_called_once_with(2222, 100)
+        self.switch_mock.delete_port.assert_called_once_with('2222', 100)
         # Verify segment was queried
         mock_segments_db.get_network_segments.assert_called_once_with(
             mock_context.plugin_context, 'aaaa-bbbb-ccc', filter_dynamic=None)
@@ -2542,7 +2947,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         driver.delete_port_postcommit(mock_context)
 
         # Verify port was unplugged
-        self.switch_mock.delete_port.assert_called_once_with(2222, 100)
+        self.switch_mock.delete_port.assert_called_once_with('2222', 100)
         # Verify segment was queried
         mock_segments_db.get_network_segments.assert_called_once_with(
             mock_context.plugin_context, 'aaaa-bbbb-ccc', filter_dynamic=None)
@@ -2591,7 +2996,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         driver.delete_port_postcommit(mock_context)
 
         # Verify port was unplugged
-        self.switch_mock.delete_port.assert_called_once_with(2222, 100)
+        self.switch_mock.delete_port.assert_called_once_with('2222', 100)
         # Verify segment was queried
         mock_segments_db.get_network_segments.assert_called_once_with(
             mock_context.plugin_context, 'aaaa-bbbb-ccc', filter_dynamic=None)
@@ -2857,13 +3262,14 @@ class TestGenericSwitchDriver(unittest.TestCase):
         mock_switch = mock.MagicMock()
         mock_switch.PLUG_SWITCH_TO_NETWORK = ['mock', 'commands']
         mock_switch.vlan_has_vni.return_value = False
+        mock_switch.get_max_vlans_per_port.return_value = None
         mock_get_switch.return_value = mock_switch
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)
 
         # Verify VLAN trunking was configured for both subports
         mock_switch.add_subports_on_trunk.assert_called_once_with(
-            parent_port['binding:profile'], 2222, subports,
+            parent_port['binding:profile'], '2222', subports,
             trunk_details=None)
 
         # Verify L2VNI was configured only for s1 (has VNI)
@@ -2907,13 +3313,14 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         mock_switch = mock.MagicMock()
         mock_switch.PLUG_SWITCH_TO_NETWORK = ['mock', 'commands']
+        mock_switch.get_max_vlans_per_port.return_value = None
         mock_get_switch.return_value = mock_switch
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)
 
         # Verify VLAN trunking was configured
         mock_switch.add_subports_on_trunk.assert_called_once_with(
-            parent_port['binding:profile'], 2222, subports,
+            parent_port['binding:profile'], '2222', subports,
             trunk_details=None)
 
         # Verify L2VNI was NOT configured (no VNI in binding_profile)
@@ -2966,7 +3373,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         # Verify VLAN was removed from trunk
         mock_switch.del_subports_on_trunk.assert_called_once_with(
-            parent_port['binding:profile'], 2222, subports,
+            parent_port['binding:profile'], '2222', subports,
             trunk_details=None)
 
         # Verify L2VNI cleanup was performed
@@ -3016,7 +3423,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         # Verify VLAN was removed from trunk
         mock_switch.del_subports_on_trunk.assert_called_once_with(
-            parent_port['binding:profile'], 2222, subports,
+            parent_port['binding:profile'], '2222', subports,
             trunk_details=None)
 
         # Verify L2VNI cleanup was skipped (VLAN still has ports)
@@ -3058,6 +3465,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
 
         mock_switch = mock.MagicMock()
         mock_switch.PLUG_SWITCH_TO_NETWORK = ['mock', 'commands']
+        mock_switch.get_max_vlans_per_port.return_value = None
         # VNI already configured on VLAN
         mock_switch.vlan_has_vni.return_value = True
         mock_get_switch.return_value = mock_switch
@@ -3158,6 +3566,7 @@ class TestGenericSwitchDriver(unittest.TestCase):
         # Mock switch does NOT support L2VNI
         mock_switch = mock.MagicMock()
         mock_switch.PLUG_SWITCH_TO_NETWORK = None
+        mock_switch.get_max_vlans_per_port.return_value = None
         mock_get_switch.return_value = mock_switch
 
         driver.subports_added(self.ctxt, parent_port, subports=subports)

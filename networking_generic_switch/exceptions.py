@@ -63,6 +63,37 @@ class GenericSwitchNetmikoConfigError(GenericSwitchException):
                 "Please contact your administrator.")
 
 
+class GenericSwitchNDFCConnectError(GenericSwitchException):
+    """Exception for Nexus Dashboard connection/authentication errors.
+
+    Accepts an optional ``error`` detail describing the failure, which is
+    included in the message so it is visible to callers and in logs. When
+    omitted, a generic fallback message is used.
+    """
+    message = _("%(error)s")
+
+    def __init__(self, error=None, **kwargs):
+        super().__init__(
+            error=error or _("Failed to connect or authenticate to NDFC."),
+            **kwargs)
+
+
+class GenericSwitchNDFCConfigError(GenericSwitchException):
+    """Exception for Nexus Dashboard switch configuration errors.
+
+    Accepts an optional ``error`` detail describing the failure, which is
+    included in the message so callers can inspect and act on it (for
+    example, idempotent handling of "already exists" responses) and so it
+    surfaces in logs. When omitted, a generic fallback message is used.
+    """
+    message = _("%(error)s")
+
+    def __init__(self, error=None, **kwargs):
+        super().__init__(
+            error=error or _("An unknown NDFC configuration error occurred."),
+            **kwargs)
+
+
 class GenericSwitchBatchError(GenericSwitchException):
     message = _("Batching error: %(device)s, error: %(error)s")
 
@@ -98,3 +129,30 @@ class GenericSwitchNetconfOperationFailed(GenericSwitchException):
 class GenericSwitchMtuExceedError(GenericSwitchException):
     message = _("Requested MTU %(mtu)s exceeds trunk port MTU "
                 "%(trunk_mtu)s on switch %(switch)s.")
+
+
+class GenericSwitchRestconfError(GenericSwitchException):
+    message = _("RESTCONF operation failed on device %(device)s: %(error)s")
+
+
+class GenericSwitchRestconfConnectError(GenericSwitchException):
+    message = _("Failed to connect to RESTCONF device %(device)s: %(error)s")
+
+
+class GenericSwitchRestconfRetryable(GenericSwitchException):
+    message = _("RESTCONF transient error on device %(device)s: %(error)s. "
+                "The request will be retried.")
+
+
+class GenericSwitchInvalidPortId(GenericSwitchException):
+    message = _("Invalid port_id '%(port_id)s' in local_link_information. "
+                "Port identifiers may only contain alphanumeric "
+                "characters, spaces, hyphens, underscores, forward "
+                "slashes, colons, and periods.")
+
+
+class GenericSwitchVlanLimitExceeded(GenericSwitchException):
+    message = _("VLAN count %(count)s for port %(port)s on switch %(switch)s "
+                "would exceed the per-port VLAN limit of %(limit)s. Reduce "
+                "the number of VLANs on the port or adjust "
+                "ngs_max_vlans_per_port.")

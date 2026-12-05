@@ -91,6 +91,8 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
 
     SHOW_VLAN_PORTS = None
 
+    SHOW_PORT_VLANS = None
+
     SHOW_VLAN_VNI = None
 
     PLUG_PORT_TO_NETWORK = None
@@ -118,6 +120,22 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
     SET_PORT_MTU = None
 
     SET_BOND_MTU = None
+
+    SET_PORT_STP_EDGE = None
+
+    UNSET_PORT_STP_EDGE = None
+
+    SET_PORT_BPDU_GUARD = None
+
+    UNSET_PORT_BPDU_GUARD = None
+
+    SET_BOND_STP_EDGE = None
+
+    UNSET_BOND_STP_EDGE = None
+
+    SET_BOND_BPDU_GUARD = None
+
+    UNSET_BOND_BPDU_GUARD = None
 
     SET_NATIVE_VLAN = None
 
@@ -612,6 +630,49 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
         # Default implementation: return False (assume not configured)
         return False
 
+    def get_port_vlans(self, port_id):
+        """Return the VLANs currently configured on a switch port.
+
+        Sends the driver's SHOW_PORT_VLANS command and hands the
+        output to _parse_port_vlans for vendor-specific parsing. Used
+        by the mechanism driver to pre-flight per-port VLAN limits on
+        uplink trunk ports. See bug #2169302.
+
+        :param port_id: The name of the switch interface
+        :returns: A list of VLAN IDs configured on the port, or None
+                  when the driver does not support the query or the
+                  output could not be parsed.
+        """
+        if not self.SHOW_PORT_VLANS:
+            return None
+
+        cmd = self._format_commands(self.SHOW_PORT_VLANS, port=port_id)
+        try:
+            with self._get_connection() as net_connect:
+                output = net_connect.send_command(cmd[0])
+                return self._parse_port_vlans(output, port_id)
+        except Exception as e:
+            LOG.error("Failed to query VLANs on port %s of %s: %s",
+                      port_id, self.device_name, e)
+            return None
+
+    def _parse_port_vlans(self, output, port_id):
+        """Parse output of SHOW_PORT_VLANS command.
+
+        Subclasses should override this for vendor-specific parsing.
+
+        Implementations must return None rather than an empty list
+        when the output cannot be recognised, so that the per-port
+        VLAN limit check is skipped rather than enforced against a
+        bogus VLAN count.
+
+        :param output: Command output from switch
+        :param port_id: The name of the switch interface
+        :returns: A list of VLAN IDs configured on the port, or None
+                  when the output could not be parsed.
+        """
+        return None
+
     @check_output('plug port')
     def plug_port_to_network(self, port, segmentation_id, trunk_details=None,
                              default_vlan=None, mtu=None):
@@ -654,6 +715,13 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
             if self.SET_PORT_MTU and port_mtu:
                 cmds += self._format_commands(
                     self.SET_PORT_MTU, port=port, mtu=port_mtu)
+
+        if self.SET_PORT_STP_EDGE and self._port_stp_edge():
+            cmds += self._format_commands(
+                self.SET_PORT_STP_EDGE, port=port)
+        if self.SET_PORT_BPDU_GUARD and self._port_bpdu_guard():
+            cmds += self._format_commands(
+                self.SET_PORT_BPDU_GUARD, port=port)
 
         if bounce and self.ENABLE_PORT:
             cmds += self._format_commands(
@@ -701,6 +769,13 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
             if self.SET_PORT_MTU and default_mtu:
                 cmds += self._format_commands(
                     self.SET_PORT_MTU, port=port, mtu=default_mtu)
+
+        if self.UNSET_PORT_STP_EDGE and self._port_stp_edge():
+            cmds += self._format_commands(
+                self.UNSET_PORT_STP_EDGE, port=port)
+        if self.UNSET_PORT_BPDU_GUARD and self._port_bpdu_guard():
+            cmds += self._format_commands(
+                self.UNSET_PORT_BPDU_GUARD, port=port)
 
         if self._disable_inactive_ports() and self.DISABLE_PORT:
             cmds += self._format_commands(self.DISABLE_PORT, port=port)
@@ -753,6 +828,13 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
             if self.SET_BOND_MTU and port_mtu:
                 cmds += self._format_commands(
                     self.SET_BOND_MTU, bond=bond, mtu=port_mtu)
+
+        if self.SET_BOND_STP_EDGE and self._port_stp_edge():
+            cmds += self._format_commands(
+                self.SET_BOND_STP_EDGE, bond=bond)
+        if self.SET_BOND_BPDU_GUARD and self._port_bpdu_guard():
+            cmds += self._format_commands(
+                self.SET_BOND_BPDU_GUARD, bond=bond)
 
         if bounce and self.ENABLE_BOND:
             cmds += self._format_commands(
@@ -807,6 +889,13 @@ class NetmikoSwitch(devices.GenericSwitchDevice):
             if self.SET_BOND_MTU and default_mtu:
                 cmds += self._format_commands(
                     self.SET_BOND_MTU, bond=bond, mtu=default_mtu)
+
+        if self.UNSET_BOND_STP_EDGE and self._port_stp_edge():
+            cmds += self._format_commands(
+                self.UNSET_BOND_STP_EDGE, bond=bond)
+        if self.UNSET_BOND_BPDU_GUARD and self._port_bpdu_guard():
+            cmds += self._format_commands(
+                self.UNSET_BOND_BPDU_GUARD, bond=bond)
 
         if self._disable_inactive_ports() and self.DISABLE_BOND:
             cmds += self._format_commands(self.DISABLE_BOND, bond=bond)

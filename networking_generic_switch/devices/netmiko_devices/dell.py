@@ -31,6 +31,8 @@ class DellOS10(netmiko_devices.NetmikoSwitch):
     Only IPv4 rules are implemented. Both ingress and egress rules are
     supported.
     """
+    # Dell OS10 documents a per-port limit of 32 VLANs.
+    MAX_VLANS_PER_PORT = 32
 
     ADD_NETWORK = (
         "interface vlan {segmentation_id}",
@@ -120,6 +122,30 @@ class DellOS10(netmiko_devices.NetmikoSwitch):
     SET_PORT_MTU = (
         "interface {port}",
         "mtu {mtu}",
+        "exit",
+    )
+
+    SET_PORT_STP_EDGE = (
+        "interface {port}",
+        "spanning-tree port type edge",
+        "exit",
+    )
+
+    UNSET_PORT_STP_EDGE = (
+        "interface {port}",
+        "no spanning-tree port type edge",
+        "exit",
+    )
+
+    SET_PORT_BPDU_GUARD = (
+        "interface {port}",
+        "spanning-tree bpduguard enable",
+        "exit",
+    )
+
+    UNSET_PORT_BPDU_GUARD = (
+        "interface {port}",
+        "no spanning-tree bpduguard enable",
         "exit",
     )
 

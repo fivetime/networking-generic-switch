@@ -24,6 +24,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
 ]
 
@@ -34,8 +35,8 @@ Bugs = "https://bugs.launchpad.net/networking-generic-switch"
 
 [project.optional-dependencies]
 neutron = [
-    "neutron>=13.0.0.0b1",
-    "pyroute2>=0.7.3;sys_platform!='win32'",
+    "neutron>=13.0.0.0b1", # Apache-2.0
+    "pyroute2>=0.7.3", # Apache-2.0 (+ dual licensed GPL2)
 ]
 
 [project.entry-points."neutron.ml2.mechanism_drivers"]
@@ -46,6 +47,7 @@ genericswitch_security_group = "networking_generic_switch.generic_switch_sg:Gene
 
 [project.entry-points."generic_switch.devices"]
 netmiko_ovs_linux = "networking_generic_switch.devices.netmiko_devices.ovs:OvsLinux"
+cisco_ndfc = "networking_generic_switch.devices.ndfc_devices.cisco:CiscoNDFC"
 netmiko_cisco_ios = "networking_generic_switch.devices.netmiko_devices.cisco:CiscoIos"
 netmiko_cisco_nxos = "networking_generic_switch.devices.netmiko_devices.cisco:CiscoNxOS"
 netmiko_cisco_s300 = "networking_generic_switch.devices.netmiko_devices.cisco300:Cisco300"
@@ -71,6 +73,7 @@ netmiko_pluribus = "networking_generic_switch.devices.netmiko_devices.pluribus:P
 netmiko_aruba_aoscx = "networking_generic_switch.devices.netmiko_devices.aruba:ArubaOSCX"
 netmiko_fake = "networking_generic_switch.devices.netmiko_devices.fake:Fake"
 netconf_openconfig = "networking_generic_switch.devices.netconf_devices.openconfig:NetconfOpenConfigSwitch"
+restconf_openconfig = "networking_generic_switch.devices.restconf_devices.openconfig:RestconfOpenConfigSwitch"
 
 [project.entry-points."tempest.test_plugins"]
 ngs_tests = "tempest_plugin.plugin:NGSTempestPlugin"

@@ -16,6 +16,7 @@ import abc
 
 from neutron_lib.utils.helpers import parse_mappings
 from oslo_concurrency import lockutils
+from oslo_config import cfg
 from oslo_log import log as logging
 from oslo_utils import strutils
 import stevedore
@@ -27,87 +28,203 @@ GENERIC_SWITCH_NAMESPACE = 'generic_switch.devices'
 LOG = logging.getLogger(__name__)
 
 # Internal ngs options will not be passed to driver.
+#
+# These are per-switch options, read from the dynamically-named
+# ``[genericswitch:<name>]`` config sections in config.py. Because the group
+# names are not known ahead of time, the options cannot be registered with
+# oslo.config in the usual way. They are still described as ``cfg.Opt``
+# instances so that the option name, default and help text live in a single,
+# machine-readable place (usable for documentation generation) rather than as
+# code comments. Values are consumed from the raw config in
+# GenericSwitchDevice.__init__.
 NGS_INTERNAL_OPTS = [
-    {'name': 'ngs_mac_address'},
-    # Comma-separated list of names of interfaces to be added to each network.
-    {'name': 'ngs_trunk_ports'},
-    {'name': 'ngs_port_default_vlan'},
-    # Comma-separated list of physical networks to which this switch is mapped.
-    {'name': 'ngs_physical_networks'},
-    # Comma-separated list of entries formatted as "<type>:<algorithm>",
-    # specifying SSH algorithms to disable.
-    {'name': 'ngs_ssh_disabled_algorithms'},
-    {'name': 'ngs_ssh_connect_timeout', 'default': 60},
-    {'name': 'ngs_ssh_connect_interval', 'default': 10},
-    {'name': 'ngs_ssh_reuse_connection', 'default': False},
-    {'name': 'ngs_max_connections', 'default': 1},
-    {'name': 'ngs_switchport_mode', 'default': 'access'},
-    # If True, disable switch ports that are not in use.
-    {'name': 'ngs_disable_inactive_ports', 'default': False},
-    # String format for network name to configure on switches.
-    # Accepts {network_id} and {segmentation_id} formatting options.
-    {'name': 'ngs_network_name_format', 'default': '{network_id}'},
-    # If false, ngs will not add and delete VLANs from switches
-    {'name': 'ngs_manage_vlans', 'default': True},
-    # If False, ngs will skip saving configuration on devices
-    {'name': 'ngs_save_configuration', 'default': True},
-    # When true try to batch up in flight switch requests
-    {'name': 'ngs_batch_requests', 'default': False},
-    # The following three are used in the Fake device driver.
-    {'name': 'ngs_fake_sleep_min_s'},
-    {'name': 'ngs_fake_sleep_max_s'},
-    {'name': 'ngs_fake_failure_prob'},
-    # Allow list for VLANs and ports for this switch
-    # default open, but setting empty string blocks all ports
-    {'name': 'ngs_allowed_vlans'},
-    {'name': 'ngs_allowed_ports'},
-    # Physical ports that are members of a link aggregation on the switch,
-    # keyed by the aggregate interface. Any plug or unplug that names a
-    # member port is applied to the aggregate instead, once per aggregate,
-    # and the member ports are never configured by NGS at all.
-    #   ngs_port_channels = Port-Channel7:Ethernet29,Ethernet30;
-    #                       Port-Channel6:Ethernet27,Ethernet28
-    # Ironic hands neutron one port per NIC (the provisioning ports carry
-    # no local_group_information at all), so without this a bonded host's
-    # member ports get configured one by one as access ports, and the
-    # aggregate that actually carries the traffic is never touched.
-    {'name': 'ngs_port_channels'},
-    # Require security groups to be enabled on a per-device basis
-    {'name': 'ngs_security_groups_enabled', 'default': False},
-    # Force NETCONF datastore target ('candidate' or 'running').
-    # Unset (default) auto-detects from server capabilities.
-    {'name': 'ngs_netconf_target'},
-    # XML config payload sent via edit-config to the running datastore
-    # to persist configuration.
-    {'name': 'ngs_netconf_save_config'},
-    # OpenConfig: L2/L3 forwarding instance for VLANs
-    {'name': 'ngs_openconfig_network_instance', 'default': 'default'},
-    # JSON dict {"pattern": "...", "repl": "..."} for regex substitution
-    # on port IDs from LLDP
-    {'name': 'ngs_port_id_re_sub'},
-    # OpenConfig: comma-separated list of disabled properties
-    # (e.g. "port_mtu")
-    {'name': 'ngs_openconfig_disabled_properties'},
-    # Whether to use confirmed commit when the switch advertises it.
-    {'name': 'ngs_netconf_confirmed_commit', 'default': True},
-    # Rollback timeout (seconds) for the tentative confirmed commit.
-    {'name': 'ngs_netconf_confirmed_commit_timeout', 'default': 5},
-    # Master toggle for MTU management. Must be True for any MTU
-    # configuration to take effect. Default False preserves the
-    # pre-existing behavior of never touching port MTU.
-    {'name': 'ngs_manage_mtu', 'default': False},
-    # Default MTU for access/bound ports. Used as fallback when network
-    # MTU is missing/zero and as reset value on port unbind. Neutron ML2
-    # networks always have MTU (DB enforces non-null), but fallback supports
-    # standalone usage and direct driver invocation.
-    {'name': 'ngs_port_default_mtu'},
-    # MTU to apply on trunk (uplink) ports. Also serves as the upper
-    # bound for access port MTU validation.
-    {'name': 'ngs_trunk_port_mtu'},
-    # If True, bounce (shutdown then no shutdown) ports during bind
-    # to trigger a carrier drop/raise, signalling the host to re-run
-    # DHCP. Ports remain UP when not bound, preserving LLDP.
-    {'name': 'ngs_bounce_ports_on_plug', 'default': False},
+    cfg.StrOpt('ngs_mac_address',
+               help='MAC address of the switch. Used to correlate LLDP '
+                    'data reported by ironic-python-agent with this device.'),
+    cfg.ListOpt('ngs_trunk_ports',
+                help='Comma-separated list of names of interfaces to be '
+                     'added as trunk ports to each network configured on '
+                     'this switch.'),
+    cfg.StrOpt('ngs_port_default_vlan',
+               help='Default VLAN to configure on a port when it is '
+                    'unplugged from a network.'),
+    cfg.ListOpt('ngs_physical_networks',
+                help='Comma-separated list of physical networks to which '
+                     'this switch is mapped.'),
+    cfg.ListOpt('ngs_ssh_disabled_algorithms',
+                help='Comma-separated list of entries formatted as '
+                     '"<type>:<algorithm>", specifying SSH algorithms to '
+                     'disable.'),
+    cfg.IntOpt('ngs_ssh_connect_timeout', default=60,
+               help='Timeout in seconds for establishing an SSH connection '
+                    'to the switch.'),
+    cfg.IntOpt('ngs_ssh_connect_interval', default=10,
+               help='Interval in seconds between SSH connection attempts.'),
+    cfg.BoolOpt('ngs_ssh_reuse_connection', default=False,
+                help='If True, reuse SSH connections to the switch across '
+                     'operations rather than reconnecting each time.'),
+    cfg.IntOpt('ngs_max_connections', default=1,
+               help='Maximum number of concurrent connections to the '
+                    'switch.'),
+    cfg.StrOpt('ngs_switchport_mode', default='access',
+               help='Switchport mode to configure on ports plugged into a '
+                    'network.'),
+    cfg.BoolOpt('ngs_disable_inactive_ports', default=False,
+                help='If True, disable switch ports that are not in use.'),
+    cfg.StrOpt('ngs_network_name_format', default='{network_id}',
+               help='String format for the network name to configure on '
+                    'switches. Accepts {network_id} and {segmentation_id} '
+                    'formatting options.'),
+    cfg.BoolOpt('ngs_manage_vlans', default=True,
+                help='If False, ngs will not add and delete VLANs from '
+                     'switches.'),
+    cfg.BoolOpt('ngs_save_configuration', default=True,
+                help='If False, ngs will skip saving configuration on '
+                     'devices.'),
+    cfg.BoolOpt('ngs_batch_requests', default=False,
+                help='If True, try to batch up in-flight switch requests.'),
+    cfg.FloatOpt('ngs_fake_sleep_min_s',
+                 help='Fake device driver: minimum time in seconds to sleep '
+                      'per operation.'),
+    cfg.FloatOpt('ngs_fake_sleep_max_s',
+                 help='Fake device driver: maximum time in seconds to sleep '
+                      'per operation.'),
+    cfg.FloatOpt('ngs_fake_failure_prob',
+                 help='Fake device driver: probability (0.0-1.0) that an '
+                      'operation fails.'),
+    cfg.ListOpt('ngs_allowed_vlans',
+                help='Allow list of VLANs for this switch. Defaults to open; '
+                     'setting an empty string blocks all VLANs.'),
+    cfg.ListOpt('ngs_allowed_ports',
+                help='Allow list of ports for this switch. Defaults to open; '
+                     'setting an empty string blocks all ports.'),
+    cfg.IntOpt('ngs_max_vlans_per_port',
+               help='Maximum number of VLANs which may be configured on a '
+                    'single port of this switch. Takes precedence over the '
+                    'driver-declared limit. Set to 0 to disable the '
+                    'check.'),
+    cfg.StrOpt('ngs_port_channels',
+               help='Physical ports that are members of a link aggregation '
+                    'on the switch, keyed by the aggregate interface, e.g. '
+                    '"Port-Channel7:Ethernet29,Ethernet30;'
+                    'Port-Channel6:Ethernet27,Ethernet28". Any plug or '
+                    'unplug that names a member port is applied to the '
+                    'aggregate instead, once per aggregate, and the member '
+                    'ports are never configured by NGS at all.'),
+    cfg.BoolOpt('ngs_security_groups_enabled', default=False,
+                help='Require security groups to be enabled on a per-device '
+                     'basis.'),
+    cfg.StrOpt('ngs_netconf_target',
+               help="Force the NETCONF datastore target ('candidate' or "
+                    "'running'). Unset (default) auto-detects from server "
+                    "capabilities."),
+    cfg.StrOpt('ngs_netconf_save_config',
+               help='XML config payload sent via edit-config to the running '
+                    'datastore to persist configuration.'),
+    cfg.StrOpt('ngs_openconfig_network_instance', default='default',
+               help='OpenConfig: L2/L3 forwarding instance for VLANs.'),
+    cfg.StrOpt('ngs_port_id_re_sub',
+               help='JSON dict {"pattern": "...", "repl": "..."} for regex '
+                    'substitution on port IDs from LLDP.'),
+    cfg.ListOpt('ngs_openconfig_disabled_properties',
+                help='OpenConfig: comma-separated list of disabled '
+                     'properties (e.g. "port_mtu").'),
+    cfg.BoolOpt('ngs_netconf_confirmed_commit', default=True,
+                help='Whether to use confirmed commit when the switch '
+                     'advertises it.'),
+    cfg.IntOpt('ngs_netconf_confirmed_commit_timeout', default=5,
+               help='Rollback timeout in seconds for the tentative '
+                    'confirmed commit.'),
+    cfg.BoolOpt('ngs_manage_mtu', default=False,
+                help='Master toggle for MTU management. Must be True for any '
+                     'MTU configuration to take effect. Default False '
+                     'preserves the pre-existing behavior of never touching '
+                     'port MTU.'),
+    cfg.IntOpt('ngs_port_default_mtu',
+               help='Default MTU for access/bound ports. Used as a fallback '
+                    'when the network MTU is missing/zero and as the reset '
+                    'value on port unbind. Neutron ML2 networks always have '
+                    'an MTU (DB enforces non-null), but the fallback '
+                    'supports standalone usage and direct driver '
+                    'invocation.'),
+    cfg.IntOpt('ngs_trunk_port_mtu',
+               help='MTU to apply on trunk (uplink) ports. Also serves as '
+                    'the upper bound for access port MTU validation.'),
+    cfg.BoolOpt('ngs_bounce_ports_on_plug', default=False,
+                help='If True, bounce (shutdown then no shutdown) ports '
+                     'during bind to trigger a carrier drop/raise, '
+                     'signalling the host to re-run DHCP. Ports remain UP '
+                     'when not bound, preserving LLDP.'),
+    cfg.BoolOpt('ngs_port_stp_edge', default=False,
+                help='If True, configure ports as STP edge (portfast) '
+                     'during bind to skip STP convergence delay.'),
+    cfg.BoolOpt('ngs_port_bpdu_guard', default=False,
+                help='If True, enable BPDU guard on ports during bind to '
+                     'protect against spanning tree loops.'),
+    cfg.BoolOpt('ngs_verify_tls', default=True,
+                help='TLS certificate verification for HTTP-based '
+                     'transports.'),
+    cfg.StrOpt('ngs_restconf_scheme', default='https',
+               help='URI scheme to use for the RESTCONF transport.'),
+    cfg.StrOpt('ngs_restconf_content_type',
+               default='application/yang-data+json',
+               help='Content-Type header sent with RESTCONF requests.'),
+    cfg.StrOpt('ngs_restconf_base_path', default='/restconf/data',
+               help='Base path for the RESTCONF data resource.'),
+]
+
+# EVPN/multicast options for VXLAN L2VNI. Unlike NGS_INTERNAL_OPTS, these are
+# read directly by the VXLAN-capable device drivers (in their __init__ and via
+# parse_vxlan_multicast_config) before this base class runs, so they are not
+# stored in ngs_config. They are listed here as cfg.Opt instances so that they
+# are recognised (rather than flagged as unknown) and can be documented.
+NGS_L2VNI_OPTS = [
+    cfg.BoolOpt('ngs_evpn_vni_config', default=False,
+                help='Enable EVPN VNI control-plane configuration for VXLAN '
+                     'L2VNI. Requires ngs_bgp_asn to be set.'),
+    cfg.IntOpt('ngs_bgp_asn',
+               help='BGP autonomous system number used for EVPN VXLAN L2VNI '
+                    'configuration. Required when ngs_evpn_vni_config is '
+                    'enabled, and for L2VNI on some drivers.'),
+    cfg.StrOpt('ngs_bum_replication_mode', default='ingress-replication',
+               help='BUM (broadcast, unknown-unicast, multicast) traffic '
+                    'replication mode for VXLAN L2VNI. One of '
+                    '"ingress-replication" or "multicast".'),
+    cfg.StrOpt('ngs_mcast_group_base',
+               help='Base multicast group IPv4 address used to automatically '
+                    'derive per-VNI multicast groups when '
+                    'ngs_bum_replication_mode is "multicast" '
+                    '(e.g. 239.1.1.0).'),
+    cfg.StrOpt('ngs_mcast_group_increment', default='vni_last_octet',
+               help='Method used to derive per-VNI multicast group addresses '
+                    'from ngs_mcast_group_base.'),
+    cfg.StrOpt('ngs_mcast_group_map',
+               help='Explicit VNI-to-multicast-group mappings as a '
+                    'comma-separated list of "<vni>:<group>" entries '
+                    '(e.g. "1001:239.1.1.1,1002:239.1.1.2"). Takes precedence '
+                    'over automatic derivation.'),
+    cfg.StrOpt('ngs_vxlan_interface', default='Vxlan1',
+               help='Arista EOS: name of the VXLAN source interface used for '
+                    'L2VNI. Replaces the deprecated vxlan_interface option.'),
+    cfg.StrOpt('ngs_evpn_route_target', default='auto',
+               help='Arista EOS: EVPN route target for L2VNI. Use "auto" '
+                    '(the default) to derive it automatically from the VNI.'),
+    cfg.ListOpt('ngs_her_flood_list',
+                help='Cumulus Linux: global head-end replication (HER) flood '
+                     'list, a comma-separated list of remote VTEP IPs used to '
+                     'flood BUM traffic.'),
+    cfg.StrOpt('ngs_physnet_her_flood',
+               help='Cumulus Linux: per-physical-network head-end '
+                    'replication (HER) flood lists, formatted as '
+                    '"<physnet>:<ip>,<ip>;<physnet>:<ip>,<ip>". Takes '
+                    'precedence over ngs_her_flood_list for a given '
+                    'physical network.'),
+    cfg.StrOpt('ngs_vtep_name',
+               help='SONiC: name of the VTEP used for VXLAN L2VNI. Replaces '
+                    'the deprecated vtep_name option.'),
+    cfg.StrOpt('ngs_nve_interface', default='nve1',
+               help='Cisco NX-OS: name of the NVE (network virtualization '
+                    'edge) interface used for VXLAN L2VNI.'),
 ]
 
 EM_SEMAPHORE = 'ngs_device_manager'
@@ -153,17 +270,35 @@ def _load_failure_hook(manager, entrypoint, exception):
 
 class GenericSwitchDevice(abc.ABC):
 
+    MAX_VLANS_PER_PORT = None
+    """Maximum number of VLANs supported on a single port.
+
+    A vendor-specific ASIC limit, encoded by drivers where it is
+    documented. None when unknown, in which case no limit is enforced
+    unless the operator sets ngs_max_vlans_per_port. Excessive VLAN
+    counts on a port can exhaust switch ASIC capacity, after which
+    further configuration silently fails to apply. See bug #2169302.
+    """
+
     def __init__(self, device_cfg, device_name=""):
         self.ngs_config = {}
         self.config = {}
         self.device_name = device_name
         # Do not expose NGS internal options to device config.
         for opt in NGS_INTERNAL_OPTS:
-            opt_name = opt['name']
-            if opt_name in device_cfg.keys():
-                self.ngs_config[opt_name] = device_cfg.pop(opt_name)
-            elif 'default' in opt:
-                self.ngs_config[opt_name] = opt['default']
+            if opt.name in device_cfg.keys():
+                # Values are stored as read from config (raw strings). The
+                # consuming helpers below handle any type coercion.
+                self.ngs_config[opt.name] = device_cfg.pop(opt.name)
+            elif opt.default is not None:
+                self.ngs_config[opt.name] = opt.default
+        # VXLAN L2VNI options are consumed directly by the VXLAN-capable
+        # device drivers (in their __init__ and via
+        # parse_vxlan_multicast_config) before this base __init__ runs. Drop
+        # them here so they are recognised rather than flagged as unknown
+        # below, and are not forwarded to the driver.
+        for opt in NGS_L2VNI_OPTS:
+            device_cfg.pop(opt.name, None)
         # Ignore any other option starting with 'ngs_' (to avoid passing
         # these options to Netmiko)
         for opt_name in [o for o in device_cfg.keys() if o.startswith("ngs_")]:
@@ -291,6 +426,16 @@ class GenericSwitchDevice(abc.ABC):
         return strutils.bool_from_string(
             self.ngs_config['ngs_bounce_ports_on_plug'])
 
+    def _port_stp_edge(self):
+        """Return whether ports should be configured as STP edge."""
+        return strutils.bool_from_string(
+            self.ngs_config['ngs_port_stp_edge'])
+
+    def _port_bpdu_guard(self):
+        """Return whether BPDU guard should be enabled on ports."""
+        return strutils.bool_from_string(
+            self.ngs_config['ngs_port_bpdu_guard'])
+
     def _get_save_configuration(self):
         """Return whether configuration should be saved on device."""
         return strutils.bool_from_string(
@@ -363,6 +508,52 @@ class GenericSwitchDevice(abc.ABC):
                        "is_allowed": is_vlan_allowed})
 
         return is_port_id_allowed and is_vlan_allowed
+
+    def get_max_vlans_per_port(self):
+        """Return the maximum number of VLANs allowed on a port.
+
+        The operator-configured ngs_max_vlans_per_port takes precedence
+        over the driver-declared MAX_VLANS_PER_PORT. A value of 0 or
+        less disables the check.
+
+        :returns: The maximum number of VLANs per port, or None when
+                  no limit should be enforced.
+        """
+        max_vlans = self.ngs_config.get('ngs_max_vlans_per_port')
+        if max_vlans is None:
+            max_vlans = self.MAX_VLANS_PER_PORT
+        if max_vlans is None:
+            return None
+        max_vlans = int(max_vlans)
+        if max_vlans <= 0:
+            # Explicitly disabled by the operator.
+            return None
+        return max_vlans
+
+    def get_port_vlans(self, port_id):
+        """Return the VLANs currently configured on a switch port.
+
+        Used by the mechanism driver to pre-flight per-port VLAN
+        limits on uplink trunk ports (ngs_trunk_ports), where Neutron
+        cannot know the running configuration of the switch. See
+        bug #2169302.
+
+        This is a read-only operation and should not acquire locks.
+
+        Implementations should:
+
+        - Query the switch directly (not rely on cached state)
+        - Return every VLAN ID configured on the port, covering both
+          the access/native VLAN and trunk allowed VLANs
+        - Return None when the driver does not support querying the
+          VLANs on a port, in which case per-port VLAN limits cannot
+          be enforced on uplink trunk ports
+
+        :param port_id: The name of the switch interface
+        :returns: A collection of VLAN IDs configured on the port, or
+                  None when the driver does not support the query.
+        """
+        return None
 
     @abc.abstractmethod
     def add_network(self, segmentation_id, network_id, physnet_vlans=None):
@@ -457,6 +648,7 @@ class GenericSwitchDevice(abc.ABC):
         This is a read-only operation and should not acquire locks.
 
         Implementations should:
+
         - Query the switch directly (not rely on cached state)
         - Return True if the VLAN has any ports (access or trunk)
         - Return True on error (conservative - prevents accidental removal)
@@ -478,6 +670,7 @@ class GenericSwitchDevice(abc.ABC):
         This is a read-only operation and should not acquire locks.
 
         Implementations should:
+
         - Query the switch directly (not rely on cached state)
         - Return True only if this exact VNI is configured on this VLAN
         - Return False on error (will attempt to configure)

@@ -12,6 +12,9 @@
 #    License for the specific language governing permissions and limitations
 #    under the License.
 
+import re
+
+from oslo_config import cfg
 from oslo_log import log as logging
 import tenacity
 
@@ -22,12 +25,16 @@ from networking_generic_switch import exceptions as exc
 
 LOG = logging.getLogger(__name__)
 
-# Internal ngs options will not be passed to driver.
+# Internal ngs options will not be passed to driver. See NGS_INTERNAL_OPTS in
+# networking_generic_switch.devices for why these per-switch options are
+# described as cfg.Opt instances rather than registered oslo.config options.
 JUNIPER_INTERNAL_OPTS = [
-    # Timeout (seconds) for committing configuration changes.
-    {'name': 'ngs_commit_timeout', 'default': 60},
-    # Interval (seconds) between attempts to commit configuration changes.
-    {'name': 'ngs_commit_interval', 'default': 5},
+    cfg.IntOpt('ngs_commit_timeout', default=60,
+               help='Timeout in seconds for committing configuration '
+                    'changes.'),
+    cfg.IntOpt('ngs_commit_interval', default=5,
+               help='Interval in seconds between attempts to commit '
+                    'configuration changes.'),
 ]
 
 
@@ -66,6 +73,9 @@ class Juniper(netmiko_devices.NetmikoSwitch):
     * ``ngs_mcast_group_increment`` - Derivation method (default:
       ``vni_last_octet``)
     """
+    # Junos documents a per-port VLAN limit of 1024.
+    MAX_VLANS_PER_PORT = 1024
+
     ADD_NETWORK = (
         'set vlans {network_name} vlan-id {segmentation_id}',
     )
@@ -83,6 +93,8 @@ class Juniper(netmiko_devices.NetmikoSwitch):
     )
 
     SHOW_VLANS = ('show vlans',)
+
+    SHOW_PORT_VLANS = ('show configuration interfaces {port}',)
 
     PLUG_PORT_TO_NETWORK = (
         # Delete any existing VLAN associations - only one VLAN may be
@@ -108,6 +120,14 @@ class Juniper(netmiko_devices.NetmikoSwitch):
 
     SET_PORT_MTU = (
         'set interfaces {port} mtu {mtu}',
+    )
+
+    SET_PORT_STP_EDGE = (
+        'set protocols rstp interface {port} edge',
+    )
+
+    UNSET_PORT_STP_EDGE = (
+        'delete protocols rstp interface {port} edge',
     )
 
     ADD_NETWORK_TO_TRUNK = (
@@ -159,11 +179,10 @@ class Juniper(netmiko_devices.NetmikoSwitch):
         # Do not expose Juniper internal options to device config.
         juniper_cfg = {}
         for opt in JUNIPER_INTERNAL_OPTS:
-            opt_name = opt['name']
-            if opt_name in device_cfg:
-                juniper_cfg[opt_name] = device_cfg.pop(opt_name)
-            elif 'default' in opt:
-                juniper_cfg[opt_name] = opt['default']
+            if opt.name in device_cfg:
+                juniper_cfg[opt.name] = device_cfg.pop(opt.name)
+            elif opt.default is not None:
+                juniper_cfg[opt.name] = opt.default
         super(Juniper, self).__init__(device_cfg, *args, **kwargs)
         self.ngs_config.update(juniper_cfg)
 
@@ -409,6 +428,36 @@ class Juniper(netmiko_devices.NetmikoSwitch):
                 if line and not line.startswith(' '):
                     return False
         return False
+
+    def _parse_port_vlans(self, output, port_id):
+        """Parse 'show configuration interfaces' output for VLANs.
+
+        :param output: Command output from switch
+        :param port_id: The name of the switch interface
+        :returns: A sorted list of VLAN IDs on the port, or None when
+                  the output could not be recognised.
+        """
+        # Junos configuration output format:
+        # unit 0 {
+        #     family ethernet-switching {
+        #         interface-mode trunk;
+        #         vlan {
+        #             members [ 100 200 ];
+        #         }
+        #     }
+        # }
+        # or, for a single member:
+        #         vlan members 100;
+        vlans = set()
+        found = False
+        for match in re.finditer(r'members\s+([^;]+);', output):
+            found = True
+            # Junos prints list members space-separated.
+            spec = match.group(1).strip().strip('[]').replace(' ', ',')
+            vlans.update(device_utils.expand_vlan_list(spec))
+        if not found:
+            return None
+        return sorted(vlans)
 
     @netmiko_devices.check_output('plug vni')
     def plug_switch_to_network(self, vni: int, segmentation_id: int,
