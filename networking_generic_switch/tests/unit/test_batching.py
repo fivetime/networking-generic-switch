@@ -339,6 +339,49 @@ class SwitchBatchTest(fixtures.TestWithFixtures):
         self.batch = batching.SwitchBatch(
             self.switch_name, switch_queue=self.queue)
 
+    @mock.patch.object(batching.etcd3gw, "client", autospec=True)
+    def test_etcd_client(self, mock_client):
+        batching.SwitchBatch(
+            self.switch_name,
+            etcd_url="etcd3+https://etcd.example.com:2380?ca_cert=/ca.crt")
+
+        mock_client.assert_called_once_with(
+            host="etcd.example.com", port=2380, protocol="https",
+            ca_cert="/ca.crt", cert_key=None, cert_cert=None,
+            api_path=batching.DEFAULT_API_PATH, timeout=30)
+
+    @mock.patch.object(batching.etcd3gw, "client", autospec=True)
+    def test_etcd_client_user(self, mock_client):
+        batching.SwitchBatch(
+            self.switch_name,
+            etcd_url="etcd3+https://ngs:secret@etcd.example.com:2380")
+        batching.SwitchBatch(
+            self.switch_name,
+            etcd_url=("etcd3+https://ngs@etcd.example.com:2380"
+                      "?password_file=/etc/neutron/etcd-password"))
+
+        common = dict(
+            host="etcd.example.com", port=2380, protocol="https",
+            ca_cert=None, cert_key=None, cert_cert=None,
+            api_path=batching.DEFAULT_API_PATH, timeout=30, username="ngs")
+        self.assertEqual(
+            [mock.call(password="secret", **common),
+             mock.call(password_file="/etc/neutron/etcd-password",
+                       **common)],
+            mock_client.call_args_list)
+
+    @mock.patch.object(batching.etcd3gw, "client", autospec=True)
+    def test_etcd_client_incomplete_user(self, mock_client):
+        for url in (
+                "etcd3+https://ngs@etcd.example.com",
+                "etcd3+https://etcd.example.com?password_file=/password",
+                "etcd3+https://ngs:secret@etcd.example.com"
+                "?password_file=/password"):
+            self.assertRaises(
+                ValueError, batching.SwitchBatch, self.switch_name,
+                etcd_url=url)
+        mock_client.assert_not_called()
+
     @mock.patch.object(batching.SwitchBatch, "_spawn", autospec=True)
     def test_do_batch(self, mock_spawn):
         self.queue.add_batch.return_value = "item"

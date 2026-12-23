@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    Batching of switch configuration (``ngs_batch_requests``) can now be used
+    with an etcd cluster that has authentication enabled. The etcd user is
+    taken from ``[ngs_coordination] backend_url``, in the format of the Tooz
+    ``etcd3gw`` driver: the user name and password in the URL, or the
+    password in a file named by the ``password_file`` parameter. Previously
+    the credentials of the URL were not passed to the etcd client that
+    batching uses.

@@ -64,6 +64,17 @@ The etcd endpoint is configured using the same ``[ngs_coordination]
 backend_url`` option used in :ref:`synchronization`, with the limitation that
 only ``etcd3gw`` is supported.
 
+If etcd has authentication enabled, give the etcd user in the URL, and its
+password either in the URL or in a file named by the ``password_file``
+parameter, which keeps it out of the configuration file::
+
+    [ngs_coordination]
+    backend_url = etcd3+https://ngs@etcd.example.com?password_file=/etc/neutron/etcd-password
+
+The user needs read and write access to the keys under ``/ngs/batch/`` and
+``/locks//ngs/batch/``, and to those of the Tooz driver. This requires
+versions of etcd3gw and Tooz that support user authentication.
+
 Additionally, each device that will use batched configuration should include
 the following option::
 

@@ -358,10 +358,32 @@ class SwitchBatch(object):
                 api_path = '/' + api_version + '/'
             else:
                 api_path = DEFAULT_API_PATH
+            # The etcd user, as for the tooz etcd3gw driver: its name and
+            # password in the URL, or the password in the file named by
+            # the password_file parameter. Only passed when used, for the
+            # versions of etcd3gw without them.
+            auth = {}
+            username = parsed_url.username
+            password = parsed_url.password
+            password_file = params.get('password_file')
+            if password and password_file:
+                raise ValueError(
+                    "The password and the password_file parameter of the "
+                    "etcd URL cannot be given together")
+            if bool(username) != bool(password or password_file):
+                raise ValueError(
+                    "The user name and the password, or the password_file "
+                    "parameter, of the etcd URL must be given together")
+            if username:
+                auth['username'] = username
+                if password_file:
+                    auth['password_file'] = password_file
+                else:
+                    auth['password'] = password
             etcd_client = etcd3gw.client(
                 host=host, port=port, protocol=protocol,
                 ca_cert=ca_cert, cert_key=cert_key, cert_cert=cert_cert,
-                api_path=api_path, timeout=30)
+                api_path=api_path, timeout=30, **auth)
             self.queue = SwitchQueue(switch_name, etcd_client)
         else:
             self.queue = switch_queue
