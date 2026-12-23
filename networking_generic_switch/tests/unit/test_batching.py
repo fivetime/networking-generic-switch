@@ -218,7 +218,7 @@ class SwitchQueueTest(fixtures.TestWithFixtures):
         self.client.get.assert_called_once_with(
             input_prefix,
             metadata=True,
-            range_end=_encode(_increment_last_byte(input_prefix)),
+            range_end=_increment_last_byte(input_prefix),
             sort_order='ascend', sort_target='create',
             max_create_revision=None)
 
@@ -239,7 +239,7 @@ class SwitchQueueTest(fixtures.TestWithFixtures):
         self.client.get.assert_called_once_with(
             input_prefix,
             metadata=True,
-            range_end=_encode(_increment_last_byte(input_prefix)),
+            range_end=_increment_last_byte(input_prefix),
             sort_order='ascend', sort_target='create',
             max_create_revision=42)
 

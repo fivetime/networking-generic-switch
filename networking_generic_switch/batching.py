@@ -233,7 +233,9 @@ class SwitchQueue(object):
         input_prefix = self.INPUT_PREFIX % self.switch_name
         # Sort order ensures FIFO style queue
         # Use get rather than get_prefix since get accepts max_create_revision.
-        range_end = _encode(_increment_last_byte(input_prefix))
+        # etcd3gw encodes range_end itself since 2.6.0. Encoded here as
+        # well, it ended the range at a key unrelated to this switch.
+        range_end = _increment_last_byte(input_prefix)
         raw_batches = self.client.get(input_prefix,
                                       metadata=True,
                                       range_end=range_end,

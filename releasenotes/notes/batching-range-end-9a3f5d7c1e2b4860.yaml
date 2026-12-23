@@ -1,0 +1,10 @@
+---
+fixes:
+  - |
+    With etcd3gw 2.6.0 or later, batching read the queue of a switch up to
+    a key unrelated to it, so the batches of the switches whose names sort
+    after it, and any other keys in that range of the etcd cluster, were
+    read as its own. With authentication enabled on etcd the read was
+    refused, as it reached beyond the keys the user may read. The end of
+    the range was encoded twice: etcd3gw does that itself since 2.6.0,
+    which is now the minimum version.
